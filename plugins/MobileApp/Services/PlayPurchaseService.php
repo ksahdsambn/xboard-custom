@@ -24,7 +24,7 @@ final class PlayPurchaseService
 
     public const ACKNOWLEDGE_WINDOW_SECONDS = 259200;
 
-    public const GRANTABLE = ['purchased', 'grace', 'restored'];
+    public const GRANTABLE = ['purchased', 'grace', 'restored', 'canceled'];
 
     public function __construct(
         private readonly PlayDeveloperAdapter $developer,

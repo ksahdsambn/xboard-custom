@@ -48,6 +48,7 @@
   "playStatus": {
     "authority": "latest Google Developer API rechecked purchase ledger row for the authenticated account",
     "values": ["none", "pending", "purchased", "canceled", "expired", "refunded", "revoked", "grace", "account_hold", "restored"],
+    "restoreGrantable": ["purchased", "grace", "restored", "canceled"],
     "purpose": "display-only lifecycle fact; status and connectAllowed remain the entitlement decision",
     "rawPurchaseTokenExposed": false
   },

@@ -314,6 +314,23 @@ try {
         && $canceledRow->status === 'active',
         ['status' => $canceledRow->status ?? null]
     );
+    $canceledProjectionCount = \Plugin\MobileApp\Models\EntitlementProjection::query()
+        ->where('purchase_token_id', $canceledRow->purchase_token_id)
+        ->count();
+    $restoreCanceled = httpRequest('POST', '/api/mobile/v1/play/purchases/restore', $playAuth, [
+        'productId' => 'dev.xboard.sub.monthly',
+        'purchaseToken' => 'tok-canceled',
+        'obfuscatedAccountId' => $obfPlay,
+    ]);
+    check(
+        'canceled_effective_purchase_restores_without_restack',
+        $restoreCanceled->getStatusCode() === 200
+        && (bodyOf($restoreCanceled)['data']['restored'] ?? null) === true
+        && \Plugin\MobileApp\Models\EntitlementProjection::query()
+            ->where('purchase_token_id', $canceledRow->purchase_token_id)
+            ->count() === $canceledProjectionCount,
+        ['restored' => bodyOf($restoreCanceled)['data']['restored'] ?? null]
+    );
 
     $encoded = json_encode([$ent, $playEnt3], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '';
     check(
