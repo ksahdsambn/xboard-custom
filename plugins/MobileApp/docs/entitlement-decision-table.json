@@ -45,6 +45,12 @@
     "web": "Xboard plan_id without an active play projection",
     "none": "no web plan and no active play projection"
   },
+  "playStatus": {
+    "authority": "latest Google Developer API rechecked purchase ledger row for the authenticated account",
+    "values": ["none", "pending", "purchased", "canceled", "expired", "refunded", "revoked", "grace", "account_hold", "restored"],
+    "purpose": "display-only lifecycle fact; status and connectAllowed remain the entitlement decision",
+    "rawPurchaseTokenExposed": false
+  },
   "merge": "effective expiry is the later of web expired_at and play projection expire_at; never-expire wins; must not shorten a longer existing grant; remaining/used/transfer bytes always come from Xboard user u+d and transfer_enable",
   "ignoredClientClaims": [
     "planId",

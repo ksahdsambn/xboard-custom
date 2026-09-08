@@ -32,6 +32,18 @@ final class EntitlementService
 
     public const STATUSES = ['maintenance', 'banned', 'none', 'expired', 'exhausted', 'active'];
     public const SOURCES = ['web', 'play', 'none'];
+    public const PLAY_STATUSES = [
+        'none',
+        'pending',
+        'purchased',
+        'canceled',
+        'expired',
+        'refunded',
+        'revoked',
+        'grace',
+        'account_hold',
+        'restored',
+    ];
 
     public function __construct(private readonly UserService $users)
     {
@@ -95,11 +107,13 @@ final class EntitlementService
         $resetAt = $this->resetAtEpochMs($user);
         $daysUntilReset = $this->users->getResetDay($user);
         $walletBlock = $this->walletAutoRenewBlockReason($user);
+        $playStatus = $this->latestPlayStatus($user);
 
         return [
             'connectAllowed' => $status === 'active',
             'source' => $source,
             'playManaged' => $source === 'play',
+            'playStatus' => $playStatus,
             'walletAutoRenewBlocked' => $walletBlock !== null,
             'walletAutoRenewBlockReason' => $walletBlock,
             'status' => $status,
@@ -178,6 +192,19 @@ final class EntitlementService
             }
         }
         return null;
+    }
+
+    private function latestPlayStatus(User $user): string
+    {
+        $status = PurchaseToken::query()
+            ->where('user_id', $user->id)
+            ->where('platform', PlayPurchaseService::PLATFORM)
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->value('play_status');
+        return is_string($status) && in_array($status, self::PLAY_STATUSES, true)
+            ? $status
+            : 'none';
     }
 
     private function resolvePlan(User $user, ?EntitlementProjection $projection): ?Plan

@@ -12,3 +12,5 @@
 | active | 是 | 无 | 其余条件均满足 |
 
 Play 发行包可售套餐 = `PlanService::getAvailablePlans()` 与已启用 Play 商品映射的交集。Web 权益可连接，但不返回外部购买入口。
+
+`playStatus` 只返回当前账号最近一次经 Google Developer API 重查并写入账本的状态：`none`、`pending`、`purchased`、`canceled`、`expired`、`refunded`、`revoked`、`grace`、`account_hold` 或 `restored`。该字段用于展示生命周期，不替代 `status`/`connectAllowed` 的统一权益裁决，也不包含 purchase token。

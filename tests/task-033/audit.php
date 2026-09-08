@@ -207,6 +207,7 @@ try {
         && (int) $webUser->plan_id === (int) $webPlan->id
         && ($ent['data']['source'] ?? null) === 'play'
         && ($ent['data']['playManaged'] ?? null) === true
+        && ($ent['data']['playStatus'] ?? null) === 'purchased'
         && $active === 1,
         ['expired' => $webUser->expired_at, 'source' => $ent['data']['source'] ?? null, 'active' => $active]
     );
@@ -244,7 +245,8 @@ try {
         && (int) $webUser->expired_at === $webExpiry
         && (int) $webUser->plan_id === (int) $webPlan->id
         && $activeAfter === 0
-        && ($entAfter['data']['source'] ?? null) === 'web',
+        && ($entAfter['data']['source'] ?? null) === 'web'
+        && ($entAfter['data']['playStatus'] ?? null) === 'refunded',
         ['expired' => $webUser->expired_at, 'source' => $entAfter['data']['source'] ?? null, 'active' => $activeAfter]
     );
 
@@ -291,7 +293,8 @@ try {
         $restore->getStatusCode() === 200
         && (bodyOf($restore)['data']['restored'] ?? null) === true
         && (int) $playUser->plan_id === (int) $playPlan->id
-        && ($playEnt3['data']['source'] ?? null) === 'play',
+        && ($playEnt3['data']['source'] ?? null) === 'play'
+        && ($playEnt3['data']['playStatus'] ?? null) === 'restored',
         ['restored' => bodyOf($restore)['data']['restored'] ?? null, 'source' => $playEnt3['data']['source'] ?? null]
     );
 
@@ -318,7 +321,8 @@ try {
         !str_contains($encoded, 'tok-purchased')
         && !str_contains($encoded, 'tok-grace')
         && isset($ent['data']['connectAllowed'])
-        && isset($ent['data']['playManaged']),
+        && isset($ent['data']['playManaged'])
+        && in_array($playEnt3['data']['playStatus'] ?? null, \Plugin\MobileApp\Services\EntitlementService::PLAY_STATUSES, true),
         ['hasConnect' => isset($ent['data']['connectAllowed'])]
     );
 
