@@ -100,4 +100,117 @@ check('already-processed order acked idempotently', is_string($plugin->notify($p
 $r = $plugin->notify(['__request_content' => '', '__request_headers' => []]);
 check('empty webhook rejected with 400', is_array($r) && $r[1] === 400);
 
+// 5. order creation (v3 contract), checkout reuse, duplicate merchantTradeNo, crypto pricing
+class FakeApiPlugin extends Plugin {
+    public array $calls = [];
+    public array $replies = [];
+    protected function client(): BinancePayClient {
+        return new BinancePayClient('KEY', 'SECRET', 'https://x', function ($url, $headers, $body) {
+            $path = parse_url($url, PHP_URL_PATH);
+            $this->calls[] = [$path, json_decode($body, true)];
+            $reply = array_shift($this->replies[$path]) ?? ['status' => 'SUCCESS', 'code' => '000000', 'data' => []];
+            return [200, json_encode($reply)];
+        });
+    }
+    public function paths(): array { return array_column($this->calls, 0); }
+}
+$okCreate = fn ($u) => ['status' => 'SUCCESS', 'code' => '000000', 'data' => ['checkoutUrl' => $u]];
+$orderIn = ['trade_no' => '2026120618000012345612345', 'total_amount' => 1050, 'return_url' => 'https://s.example/#/order/2026120618000012345612345', 'notify_url' => 'https://s.example/api/v1/guest/payment/notify/BinancePay/u'];
+Cache::$s = [];
+$fp = new FakeApiPlugin('binance_payment');
+$fp->setConfig(['api_key' => 'KEY', 'secret_key' => 'SECRET', 'fiat_currency' => 'USD']);
+$fp->replies[BinancePayClient::PATH_CREATE_ORDER] = [$okCreate('https://pay.binance.com/c1')];
+$r1 = $fp->pay($orderIn);
+$sent = $fp->calls[0][1];
+check('create order sends required description', is_string($sent['description'] ?? null) && $sent['description'] !== '');
+check('create order uses fiatAmount/fiatCurrency for fiat sites', $sent['fiatCurrency'] === 'USD' && abs($sent['fiatAmount'] - 10.5) < 1e-9 && !isset($sent['currency']));
+check('first attempt uses trade_no as merchantTradeNo', $sent['merchantTradeNo'] === $orderIn['trade_no']);
+check('passThroughInfo carries cents, currency and trade_no', $sent['passThroughInfo'] === '1050:USD:' . $orderIn['trade_no']);
+$r2 = $fp->pay($orderIn);
+check('re-clicking pay reuses the open checkout (no 2nd create)', $r2['data'] === 'https://pay.binance.com/c1' && count($fp->calls) === 1);
+
+$fp->replies[BinancePayClient::PATH_CREATE_ORDER] = [$okCreate('https://pay.binance.com/c2')];
+$r3 = $fp->pay(array_merge($orderIn, ['total_amount' => 1100]));
+$paths = $fp->paths();
+$mtn = $fp->calls[count($fp->calls) - 1][1]['merchantTradeNo'];
+check('amount change closes previous checkout', in_array(BinancePayClient::PATH_CLOSE_ORDER, $paths, true));
+check('amount change creates suffixed merchantTradeNo <= 32 alnum', $r3['data'] === 'https://pay.binance.com/c2' && str_starts_with($mtn, $orderIn['trade_no'] . 'R') && preg_match('/^[A-Za-z0-9]{1,32}$/', $mtn) === 1);
+
+Cache::$s = [];
+$fp = new FakeApiPlugin('binance_payment');
+$fp->setConfig(['api_key' => 'KEY', 'secret_key' => 'SECRET', 'fiat_currency' => 'USD']);
+$fp->replies[BinancePayClient::PATH_CREATE_ORDER] = [
+    ['status' => 'FAIL', 'code' => '400201', 'errorMessage' => 'merchantTradeNo is invalid or duplicated'],
+    $okCreate('https://pay.binance.com/c3'),
+];
+$r4 = $fp->pay($orderIn);
+check('400201 on first attempt: close old + retry with suffix', $r4['data'] === 'https://pay.binance.com/c3'
+    && $fp->paths() === [BinancePayClient::PATH_CREATE_ORDER, BinancePayClient::PATH_CLOSE_ORDER, BinancePayClient::PATH_CREATE_ORDER]
+    && $fp->calls[2][1]['merchantTradeNo'] !== $orderIn['trade_no']);
+$fp->replies[BinancePayClient::PATH_CREATE_ORDER] = [['status' => 'FAIL', 'code' => '400002', 'errorMessage' => 'bad sig']];
+Cache::$s = [];
+try { $fp->pay($orderIn); check('other API errors still throw', false); } catch (\Throwable $e) { check('other API errors still throw', str_contains($e->getMessage(), '400002')); }
+
+Cache::$s = [];
+$fp = new FakeApiPlugin('binance_payment');
+$fp->setConfig(['api_key' => 'KEY', 'secret_key' => 'SECRET', 'fiat_currency' => 'usdt']);
+$fp->replies[BinancePayClient::PATH_CREATE_ORDER] = [$okCreate('https://pay.binance.com/c5')];
+$fp->pay($orderIn);
+$sent = $fp->calls[0][1];
+check('USDT pricing uses currency/orderAmount', $sent['currency'] === 'USDT' && abs($sent['orderAmount'] - 10.5) < 1e-9 && !isset($sent['fiatCurrency']) && $sent['passThroughInfo'] === '1050:USDT:' . $orderIn['trade_no']);
+
+// 6. webhook for a suffixed retry maps back to the Xboard trade_no; query uses Binance's merchantTradeNo
+$signed = function (array $data) use ($priv, $serial) {
+    $body = json_encode(['bizType' => 'PAY', 'bizIdStr' => '555', 'bizId' => 555, 'bizStatus' => 'PAY_SUCCESS', 'data' => json_encode($data)]);
+    $ts = (string) (time() * 1000); $nonce = BinancePayClient::nonce();
+    openssl_sign("$ts\n$nonce\n$body\n", $raw, $priv, OPENSSL_ALGO_SHA256);
+    return ['__request_content' => $body, '__request_headers' => ['binancepay-timestamp' => $ts, 'binancepay-nonce' => $nonce, 'binancepay-signature-new' => base64_encode($raw), 'binancepay-certificate-sn-new' => $serial]];
+};
+Cache::put('binance_pay:certs:new:' . sha1('KEY'), ['at' => time(), 'certs' => [$serial => $pub]]);
+$tn = '2026120618000012345612345';
+$retryParams = $signed(['merchantTradeNo' => $tn . 'RABC123', 'transactionId' => 'TX9', 'passThroughInfo' => "1050:USD:$tn"]);
+$o2 = new Order(); $o2->total_amount = 1050; Order::$rows[$tn] = $o2;
+$qp->reply = ['status' => 'PAID', 'merchantTradeNo' => $tn . 'RABC123', 'prepayId' => '555', 'passThroughInfo' => "1050:USD:$tn"];
+$res = $qp->notify($retryParams);
+check('suffixed merchantTradeNo maps back to trade_no', is_array($res) && $res['trade_no'] === $tn && $res['callback_no'] === 'TX9');
+$bad = $signed(['merchantTradeNo' => 'OTHER123RABC', 'transactionId' => 'TX9', 'passThroughInfo' => "1050:USD:$tn"]);
+check('passThrough trade_no must prefix merchantTradeNo', $plugin->inspectNotification($bad)['ok'] === false);
+$bad2 = $signed(['merchantTradeNo' => $tn . '9', 'transactionId' => 'TX9', 'passThroughInfo' => "1050:USD:$tn"]);
+check('only the exact R<hex> retry suffix is accepted', $plugin->inspectNotification($bad2)['ok'] === false);
+
+// 7. the live request body wins over caller-supplied __request_* keys
+$GLOBALS['__live_request'] = make_request('{"bizType":"PAY"}', ['binancepay-timestamp' => ['1'], 'binancepay-nonce' => ['n']]);
+check('injected __request_content is ignored when a live body exists', $plugin->inspectNotification($params)['ok'] === false);
+unset($GLOBALS['__live_request']);
+
+// 8. payment.notify.before hook verifies once and hands off to the core notify() call
+class CountingPlugin extends QueryPlugin {
+    public int $queries = 0;
+    protected function client(): BinancePayClient {
+        return new BinancePayClient('KEY', 'SECRET', 'https://x', function () { $this->queries++; return [200, json_encode(['status' => 'SUCCESS', 'code' => '000000', 'data' => $this->reply])]; });
+    }
+}
+$cp = new CountingPlugin('binance_payment');
+$cp->boot();
+$cp->reply = ['status' => 'PAID', 'merchantTradeNo' => $tn . 'RABC123', 'prepayId' => '555', 'passThroughInfo' => "1050:USD:$tn"];
+$pay = new App\Models\Payment(); $pay->config = ['api_key' => 'KEY', 'secret_key' => 'SECRET', 'fiat_currency' => 'USD', 'verify_with_query' => 'yes'];
+App\Models\Payment::$row = $pay;
+$live = make_request($retryParams['__request_content'], array_map(fn ($v) => [$v], $retryParams['__request_headers']), ['bizType' => 'PAY']);
+$GLOBALS['__live_request'] = $live;
+$o2->status = 0;
+$hook = App\Services\Plugin\AbstractPlugin::$listeners['payment.notify.before'];
+$intercepted = false;
+try { $hook(['BinancePay', 'uuid-1', $live]); } catch (App\Services\Plugin\InterceptResponseException $e) { $intercepted = true; }
+check('hook lets a verified paid webhook through to core', !$intercepted && $cp->queries === 1);
+$core = clone $cp; // PaymentService clones the plugin and sets the same instance config
+$core->setConfig($pay->config);
+$res = $core->notify($live->input());
+check('core notify reuses hook verification (no 2nd query)', is_array($res) && $res['trade_no'] === $tn && $cp->queries === 1 && $core->queries === 1);
+$core->notify($live->input());
+check('handoff is one-shot', $core->queries === 2);
+App\Models\Payment::$row = null;
+try { $hook(['BinancePay', 'uuid-1', $live]); $blocked = false; } catch (App\Services\Plugin\InterceptResponseException $e) { $blocked = $e->response[1] === 400; }
+check('hook rejects unknown/disabled payment uuid', $blocked);
+unset($GLOBALS['__live_request']);
+
 exit($fail ? 1 : 0);

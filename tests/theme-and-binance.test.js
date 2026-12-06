@@ -42,6 +42,16 @@ test('modern CSS respects reduced motion and dark mode', () => {
   for (const css of [wallet, polish]) assert.match(css, /prefers-reduced-motion: reduce/);
   assert.match(wallet, /html\.dark \.xc-wallet-panel/);
   assert.doesNotMatch(polish, /color-scheme:\s*light dark/);
+  // text fields match :focus-visible on mouse click; Naive UI already styles their focus
+  assert.match(polish, /:focus-visible:not\(input\):not\(textarea\)/);
+});
+
+test('deploy regenerates (or drops) precompressed assets so gzip_static never serves stale files', () => {
+  const deploy = read('scripts/deploy-overlay.sh');
+  assert.match(deploy, /^prepare_theme_assets$/m);
+  assert.match(deploy, /optimize-assets\.mjs/);
+  const opt = read('scripts/optimize-assets.mjs');
+  assert.match(opt, /function inflatesTo\(/);
 });
 
 test('BinancePayment plugin follows the payment plugin contract', () => {
