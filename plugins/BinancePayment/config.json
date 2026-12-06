@@ -2,7 +2,7 @@
     "name": "BinancePayment",
     "code": "binance_payment",
     "type": "payment",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "Binance Pay (merchant C2B) one-time payment plugin for standard subscription orders",
     "author": "Codex"
 }

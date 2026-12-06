@@ -8,7 +8,9 @@ use App\Models\Order;
 use App\Models\Payment;
 use App\Services\Plugin\AbstractPlugin;
 use App\Services\Plugin\HookManager;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Plugin\BinancePayment\Services\BinancePayApiException;
 use Plugin\BinancePayment\Services\BinancePayClient;
 use Plugin\BinancePayment\Services\WebhookVerifier;
 
@@ -19,6 +21,18 @@ class Plugin extends AbstractPlugin implements PaymentInterface
     private const MIN_EXPIRE_MINUTES = 5;
     private const MAX_EXPIRE_MINUTES = 1440;
     private const ACK = '{"returnCode":"SUCCESS","returnMessage":null}';
+    /** Stablecoins priced 1:1 with the site currency are sent as currency/orderAmount instead of fiat. */
+    private const CRYPTO_ORDER_CURRENCIES = ['USDT', 'USDC'];
+    private const REUSE_MARGIN_SECONDS = 120;
+    private const HANDOFF_TTL_SECONDS = 30;
+
+    /**
+     * The payment.notify.before hook fully verifies a webhook (signature + Query API). The core
+     * PaymentController then calls notify() again for the same request; this one-shot handoff lets
+     * that second call reuse the result instead of hitting the certificate/query APIs twice.
+     */
+    private static ?array $handoff = null;
+    private ?array $lastInspection = null;
 
     public function boot(): void
     {
@@ -81,6 +95,10 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                 if (!$order) {
                     $this->intercept($verify['custom_result'] ?? self::ACK);
                 }
+
+                self::$handoff = $this->lastInspection !== null
+                    ? $this->lastInspection + ['at' => time()]
+                    : null;
             } catch (\App\Services\Plugin\InterceptResponseException $e) {
                 throw $e;
             } catch (\Throwable $e) {
@@ -112,7 +130,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                 'type' => 'string',
                 'required' => true,
                 'default' => strtoupper((string) admin_setting('currency', 'USD')),
-                'description' => 'Fiat currency of your site prices (ISO code, e.g. USD, EUR). Binance converts it to USDT/USDC at checkout.',
+                'description' => 'Currency of your site prices (ISO code, e.g. USD). Binance converts it to USDT/USDC at checkout. Use USDT or USDC to bill 1:1 in that stablecoin.',
             ],
             'support_pay_currency' => [
                 'label' => 'Allowed Pay Currencies',
@@ -169,38 +187,88 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         }
 
         $fiat = $this->getFiat();
+        $amountKey = $totalAmount . ':' . $fiat;
+        $cacheKey = $this->checkoutCacheKey($tradeNo);
+        $cached = Cache::get($cacheKey);
+        $cached = is_array($cached) ? $cached : null;
+
+        // Re-clicking "pay" reuses the open checkout instead of creating a second payable Binance order.
+        if (
+            $cached
+            && ($cached['amount_key'] ?? '') === $amountKey
+            && (int) ($cached['expires_at'] ?? 0) > time() + self::REUSE_MARGIN_SECONDS
+            && is_string($cached['url'] ?? null)
+        ) {
+            return ['type' => 1, 'data' => $cached['url']];
+        }
+
+        // Binance rejects a reused merchantTradeNo (400201), so later attempts get a unique suffix and
+        // the previous attempt is closed so it can no longer be paid.
+        $merchantTradeNo = $tradeNo;
+        if ($cached) {
+            $this->closeQuietly((string) ($cached['merchant_trade_no'] ?? ''));
+            $merchantTradeNo = $this->attemptTradeNo($tradeNo);
+        }
+
+        $expireMinutes = $this->resolveExpireMinutes();
+        $goodsName = $this->resolveOrderName($order['product_name'] ?? null);
+        $safeReturn = $this->limitUrl($returnUrl, 'return');
         $payload = [
             'env' => ['terminalType' => 'WEB'],
-            'merchantTradeNo' => $tradeNo,
-            'fiatAmount' => $this->toFiatAmount($totalAmount),
-            'fiatCurrency' => $fiat,
+            'merchantTradeNo' => $merchantTradeNo,
+            'description' => $goodsName,
             'goodsDetails' => [[
                 'goodsType' => '02',
                 'goodsCategory' => $this->getGoodsCategory(),
                 'referenceGoodsId' => $tradeNo,
-                'goodsName' => $this->resolveOrderName($order['product_name'] ?? null),
+                'goodsName' => $goodsName,
             ]],
-            'orderExpireTime' => ((int) round(microtime(true) * 1000)) + $this->resolveExpireMinutes() * 60000,
+            'orderExpireTime' => ((int) round(microtime(true) * 1000)) + $expireMinutes * 60000,
             'webhookUrl' => $this->limitUrl($notifyUrl, 'notify'),
-            // Echoed back verbatim (and signed) in webhooks and the query API; carries the fiat amount in cents.
-            'passThroughInfo' => $totalAmount . ':' . $fiat,
+            'returnUrl' => $safeReturn,
+            'cancelUrl' => $safeReturn,
+            // Echoed back verbatim (and signed) in webhooks and the query API: amount in cents, currency, Xboard trade_no.
+            'passThroughInfo' => $amountKey . ':' . $tradeNo,
         ];
 
-        $safeReturn = $this->limitUrl($returnUrl, 'return');
-        $payload['returnUrl'] = $safeReturn;
-        $payload['cancelUrl'] = $safeReturn;
+        if (in_array($fiat, self::CRYPTO_ORDER_CURRENCIES, true)) {
+            $payload['currency'] = $fiat;
+            $payload['orderAmount'] = $this->toFiatAmount($totalAmount);
+        } else {
+            $payload['fiatCurrency'] = $fiat;
+            $payload['fiatAmount'] = $this->toFiatAmount($totalAmount);
+        }
 
         $supportPay = $this->getSupportPayCurrency();
         if ($supportPay !== null) {
             $payload['supportPayCurrency'] = $supportPay;
         }
 
-        $response = $this->client()->createOrder($payload);
+        try {
+            $response = $this->client()->createOrder($payload);
+        } catch (BinancePayApiException $exception) {
+            if ($exception->errorCode !== BinancePayClient::ERROR_DUPLICATE_TRADE_NO || $merchantTradeNo !== $tradeNo) {
+                throw $exception;
+            }
+            // trade_no was used by an attempt we no longer have cached (cache flush, other node): close it, retry once.
+            $this->closeQuietly($tradeNo);
+            $merchantTradeNo = $this->attemptTradeNo($tradeNo);
+            $payload['merchantTradeNo'] = $merchantTradeNo;
+            $response = $this->client()->createOrder($payload);
+        }
+
         $data = is_array($response['data'] ?? null) ? $response['data'] : [];
         $checkoutUrl = (string) ($data['checkoutUrl'] ?? $data['universalUrl'] ?? '');
         if (!preg_match('#^https://#i', $checkoutUrl)) {
             throw new ApiException('Binance Pay checkout url is missing');
         }
+
+        Cache::put($cacheKey, [
+            'amount_key' => $amountKey,
+            'url' => $checkoutUrl,
+            'merchant_trade_no' => $merchantTradeNo,
+            'expires_at' => time() + $expireMinutes * 60,
+        ], $expireMinutes * 60);
 
         return [
             'type' => 1,
@@ -211,9 +279,35 @@ class Plugin extends AbstractPlugin implements PaymentInterface
     public function inspectNotification($params = []): array
     {
         $params = is_array($params) ? $params : [];
+        [$body, $headers] = $this->extractRawRequest($params);
 
+        $key = hash('sha256', implode("\n", [
+            trim((string) $this->getConfig('api_key')),
+            $headers['binancepay-timestamp'] ?? '',
+            $headers['binancepay-nonce'] ?? '',
+            $headers['binancepay-signature-new'] ?? '',
+            $headers['binancepay-signature'] ?? '',
+            $body,
+        ]));
+
+        $handoff = self::$handoff;
+        self::$handoff = null;
+        if (is_array($handoff) && ($handoff['key'] ?? null) === $key && time() - (int) ($handoff['at'] ?? 0) <= self::HANDOFF_TTL_SECONDS) {
+            $this->lastInspection = $handoff;
+            unset($this->lastInspection['at']);
+
+            return $handoff['result'];
+        }
+
+        $result = $this->inspectRaw($body, $headers);
+        $this->lastInspection = ['key' => $key, 'result' => $result];
+
+        return $result;
+    }
+
+    private function inspectRaw(string $body, array $headers): array
+    {
         try {
-            [$body, $headers] = $this->extractRawRequest($params);
             if ($body === '') {
                 return ['ok' => false, 'outcome' => 'invalid', 'error' => 'Empty Binance Pay webhook', 'http_status' => 400];
             }
@@ -245,13 +339,28 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                 default => 'ignored',
             };
 
-            $tradeNo = trim((string) ($data['merchantTradeNo'] ?? ''));
+            $merchantTradeNo = trim((string) ($data['merchantTradeNo'] ?? ''));
             $prepayId = trim((string) ($envelope['bizIdStr'] ?? $envelope['bizId'] ?? ''));
             $callbackNo = trim((string) ($data['transactionId'] ?? ''));
             $passThrough = (string) ($data['passThroughInfo'] ?? '');
+            [$cents, $fiat, $passTradeNo] = $this->parsePassThrough($passThrough);
+
+            // Retry attempts use "<trade_no>R<suffix>" as merchantTradeNo; the Xboard trade_no travels in passThroughInfo.
+            $tradeNo = $merchantTradeNo;
+            if ($passTradeNo !== null) {
+                if ($merchantTradeNo !== $passTradeNo && !preg_match('/^' . preg_quote($passTradeNo, '/') . 'R[0-9A-F]{3,6}$/', $merchantTradeNo)) {
+                    return [
+                        'ok' => false,
+                        'outcome' => 'invalid',
+                        'error' => 'Binance Pay trade number mismatch',
+                        'http_status' => 400,
+                    ];
+                }
+                $tradeNo = $passTradeNo;
+            }
 
             if ($outcome === 'paid') {
-                if ($tradeNo === '' || !$this->confirmPaidByQuery($tradeNo, $prepayId, $passThrough)) {
+                if ($merchantTradeNo === '' || !$this->confirmPaidByQuery($merchantTradeNo, $prepayId, $passThrough)) {
                     return [
                         'ok' => false,
                         'outcome' => 'invalid',
@@ -261,8 +370,6 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                     ];
                 }
             }
-
-            [$cents, $fiat] = $this->parsePassThrough($passThrough);
 
             return [
                 'ok' => true,
@@ -275,6 +382,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                 'meta' => [
                     'gateway' => self::METHOD,
                     'prepay_id' => $prepayId !== '' ? $prepayId : null,
+                    'merchant_trade_no' => $merchantTradeNo !== '' ? $merchantTradeNo : null,
                     'pay_currency' => $data['currency'] ?? null,
                     'pay_total_fee' => $data['totalFee'] ?? null,
                 ],
@@ -328,6 +436,15 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         }
 
         if ($order->status !== Order::STATUS_PENDING) {
+            if ((string) ($order->callback_no ?? '') !== $callbackNo) {
+                // e.g. the buyer paid an older checkout after the order was settled: needs a manual refund.
+                Log::warning('Binance Pay payment received for an order that is no longer pending', [
+                    'trade_no' => $tradeNo,
+                    'callback_no' => $callbackNo,
+                    'order_status' => $order->status,
+                ]);
+            }
+
             return self::ACK;
         }
 
@@ -378,40 +495,38 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         return !isset($data['passThroughInfo']) || $passThrough === '' || (string) $data['passThroughInfo'] === $passThrough;
     }
 
-    /** @return array{0:?int,1:?string} */
+    /**
+     * "<cents>:<CUR>" (1.0.0) or "<cents>:<CUR>:<trade_no>".
+     * @return array{0:?int,1:?string,2:?string}
+     */
     private function parsePassThrough(string $value): array
     {
-        if (!preg_match('/^(\d{1,12}):([A-Z]{3})$/', $value, $m)) {
-            return [null, null];
+        if (!preg_match('/^(\d{1,12}):([A-Z]{3,5})(?::([A-Za-z0-9]{1,32}))?$/', $value, $m)) {
+            return [null, null, null];
         }
 
-        return [(int) $m[1], $m[2]];
+        return [(int) $m[1], $m[2], isset($m[3]) && $m[3] !== '' ? $m[3] : null];
     }
 
     /** @return array{0:string,1:array<string,string>} */
     private function extractRawRequest(array $params): array
     {
+        // Prefer the live HTTP request: the core controller passes $request->input(), where "__request_*"
+        // keys could be supplied by the caller. Explicit params are only a fallback (CLI, queued replays).
+        try {
+            $live = request();
+            $body = (string) $live->getContent();
+            if ($body !== '') {
+                return [$body, $this->flattenHeaders($live->headers->all())];
+            }
+        } catch (\Throwable) {
+        }
+
         $body = (string) ($params['__request_content'] ?? '');
-        // WalletCenter passes Symfony's header bag (name => [values]); the core path passes a flat map.
+        // WalletCenter passes Symfony's header bag (name => [values]); flattenHeaders accepts both shapes.
         $headers = is_array($params['__request_headers'] ?? null) ? $this->flattenHeaders($params['__request_headers']) : [];
 
-        if ($body === '') {
-            try {
-                $body = (string) request()->getContent();
-            } catch (\Throwable) {
-                $body = '';
-            }
-        }
-
-        if ($headers === []) {
-            try {
-                $headers = $this->flattenHeaders(request()->headers->all());
-            } catch (\Throwable) {
-                $headers = [];
-            }
-        }
-
-        return [$body, array_change_key_case($headers, CASE_LOWER)];
+        return [$body, $headers];
     }
 
     private function flattenHeaders(array $headers): array
@@ -455,7 +570,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
     private function getFiat(): string
     {
         $fiat = strtoupper(trim((string) $this->getConfig('fiat_currency', admin_setting('currency', 'USD'))));
-        if (!preg_match('/^[A-Z]{3}$/', $fiat)) {
+        if (!preg_match('/^[A-Z]{3}$/', $fiat) && !in_array($fiat, self::CRYPTO_ORDER_CURRENCIES, true)) {
             throw new ApiException('Binance Pay fiat currency is invalid');
         }
 
@@ -500,6 +615,35 @@ class Plugin extends AbstractPlugin implements PaymentInterface
     private function shouldQuery(): bool
     {
         return !in_array(strtolower(trim((string) $this->getConfig('verify_with_query', 'yes'))), ['no', 'false', '0', 'off'], true);
+    }
+
+    private function checkoutCacheKey(string $tradeNo): string
+    {
+        return 'binance_pay:checkout:' . sha1(trim((string) $this->getConfig('api_key'))) . ':' . $tradeNo;
+    }
+
+    private function attemptTradeNo(string $tradeNo): string
+    {
+        $room = 32 - strlen($tradeNo) - 1;
+        if ($room < 4) {
+            throw new ApiException('Binance Pay order number is too long to create another checkout');
+        }
+
+        return $tradeNo . 'R' . substr(strtoupper(bin2hex(random_bytes(8))), 0, min(6, $room));
+    }
+
+    private function closeQuietly(string $merchantTradeNo): void
+    {
+        if ($merchantTradeNo === '') {
+            return;
+        }
+
+        try {
+            $this->client()->closeOrder($merchantTradeNo);
+        } catch (\Throwable $exception) {
+            // Already paid/expired/closed orders cannot be closed; that is fine here.
+            Log::info('Binance Pay close order skipped', ['merchant_trade_no' => $merchantTradeNo, 'message' => $exception->getMessage()]);
+        }
     }
 
     private function limitUrl(string $url, string $label): string

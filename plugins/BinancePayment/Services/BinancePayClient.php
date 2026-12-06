@@ -13,8 +13,11 @@ class BinancePayClient
     public const DEFAULT_HOST = 'https://bpay.binanceapi.com';
     public const PATH_CREATE_ORDER = '/binancepay/openapi/v3/order';
     public const PATH_QUERY_ORDER = '/binancepay/openapi/v2/order/query';
+    public const PATH_CLOSE_ORDER = '/binancepay/openapi/order/close';
     public const PATH_CERTIFICATES_NEW = '/binancepay/openapi/certificates-new';
     public const PATH_CERTIFICATES_LEGACY = '/binancepay/openapi/certificates';
+    /** "merchantTradeNo is invalid or duplicated" */
+    public const ERROR_DUPLICATE_TRADE_NO = '400201';
 
     public function __construct(
         private readonly string $apiKey,
@@ -52,6 +55,11 @@ class BinancePayClient
     public function queryOrder(string $merchantTradeNo): array
     {
         return $this->post(self::PATH_QUERY_ORDER, ['merchantTradeNo' => $merchantTradeNo]);
+    }
+
+    public function closeOrder(string $merchantTradeNo): array
+    {
+        return $this->post(self::PATH_CLOSE_ORDER, ['merchantTradeNo' => $merchantTradeNo]);
     }
 
     /** @return array<string,string> certSerial => PEM public key */
@@ -109,8 +117,9 @@ class BinancePayClient
         if ($statusCode < 200 || $statusCode >= 300 || ($decoded['status'] ?? '') !== 'SUCCESS') {
             $message = trim((string) ($decoded['errorMessage'] ?? ''));
             $code = trim((string) ($decoded['code'] ?? ''));
-            throw new ApiException(
-                'Binance Pay request failed' . ($code !== '' ? " ({$code})" : '') . ($message !== '' ? ': ' . $message : '')
+            throw new BinancePayApiException(
+                'Binance Pay request failed' . ($code !== '' ? " ({$code})" : '') . ($message !== '' ? ': ' . $message : ''),
+                $code
             );
         }
 
