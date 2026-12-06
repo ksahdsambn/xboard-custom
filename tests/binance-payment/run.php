@@ -92,6 +92,9 @@ check('query prepayId mismatch rejects', $qp->inspectNotification($params)['ok']
 $qp->reply = ['status' => 'PAID', 'merchantTradeNo' => 'T20240101', 'prepayId' => '29383937493038367', 'passThroughInfo' => '1:USD'];
 check('query passThrough mismatch rejects', $qp->inspectNotification($params)['ok'] === false);
 
+$nested = array_map(fn($v) => [$v], $headers);
+$insNested = $plugin->inspectNotification(['__request_content' => $body, '__request_headers' => $nested]);
+check('symfony-style nested headers (WalletCenter path) verify', $insNested['ok'] === true && $insNested['outcome'] === 'paid');
 $o->status = 3;
 check('already-processed order acked idempotently', is_string($plugin->notify($params)));
 $r = $plugin->notify(['__request_content' => '', '__request_headers' => []]);

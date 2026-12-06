@@ -392,7 +392,8 @@ class Plugin extends AbstractPlugin implements PaymentInterface
     private function extractRawRequest(array $params): array
     {
         $body = (string) ($params['__request_content'] ?? '');
-        $headers = is_array($params['__request_headers'] ?? null) ? $params['__request_headers'] : [];
+        // WalletCenter passes Symfony's header bag (name => [values]); the core path passes a flat map.
+        $headers = is_array($params['__request_headers'] ?? null) ? $this->flattenHeaders($params['__request_headers']) : [];
 
         if ($body === '') {
             try {
