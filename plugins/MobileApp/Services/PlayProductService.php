@@ -136,7 +136,7 @@ final class PlayProductService
     private function normalize(array $input): array
     {
         $input = EntitlementService::stripClientClaims($input);
-        unset($input['price'], $input['duration'], $input['expiresAt'], $input['stripeUrl'], $input['bepusdt'], $input['walletTopup'], $input['webCheckout']);
+        unset($input['price'], $input['duration'], $input['expiresAt'], $input['stripeUrl'], $input['bepusdt'], $input['binancePay'], $input['walletTopup'], $input['webCheckout']);
 
         $package = trim((string) ($input['packageName'] ?? $input['package_name'] ?? ''));
         $productId = trim((string) ($input['productId'] ?? $input['product_id'] ?? $input['playProductId'] ?? ''));

@@ -14,6 +14,7 @@ final class PlanAdapter
     public const FORBIDDEN_FIELDS = [
         'stripeUrl',
         'bepusdt',
+        'binancePay',
         'walletTopup',
         'webCheckout',
         'privateKey',
