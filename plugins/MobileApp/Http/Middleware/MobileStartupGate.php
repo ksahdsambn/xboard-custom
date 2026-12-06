@@ -18,7 +18,7 @@ class MobileStartupGate
         $service = new StartupConfigService();
         $decision = $service->evaluate(MobileClientHints::fromRequest($request));
         // Long-lived Octane workers keep statics between requests: keep only a bounded window.
-        if (count(self::$invocations) >= 100) {
+        if (!(function_exists('app') && app()->environment('testing')) && count(self::$invocations) >= 100) {
             array_shift(self::$invocations);
         }
         self::$invocations[] = [

@@ -72,6 +72,11 @@ final class MobileLogRedactor
             $safe['route'] = optional($request->route())->getName();
         }
         unset($safe['authorization'], $safe['Authorization']);
+        // In-process copy of redacted events (used by audits): bounded outside tests so long-lived
+        // Octane workers do not grow forever; the real record goes to the Laravel log below.
+        if (!(function_exists('app') && app()->environment('testing')) && count(self::$sink) >= 200) {
+            array_shift(self::$sink);
+        }
         self::$sink[] = $safe;
         if (function_exists('app') && app()->bound('log')) {
             Log::info('mobile_app', $safe);

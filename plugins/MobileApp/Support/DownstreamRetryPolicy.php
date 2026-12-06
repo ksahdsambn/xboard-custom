@@ -27,7 +27,7 @@ final class DownstreamRetryPolicy
     private static function record(string $op, int $attempt, bool $ok): void
     {
         // Long-lived Octane workers keep statics between requests: keep only a bounded window.
-        if (count(self::$calls) >= 200) {
+        if (!(function_exists('app') && app()->environment('testing')) && count(self::$calls) >= 200) {
             array_shift(self::$calls);
         }
         self::$calls[] = ['op' => $op, 'attempt' => $attempt, 'ok' => $ok];

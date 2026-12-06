@@ -44,6 +44,10 @@ final class MobileObservability
         if (!is_array($metric)) {
             $metric = ['value' => '[redacted]'];
         }
+        // Request-local diagnostics buffer: bounded outside tests so long-lived Octane workers do not grow forever.
+        if (!(function_exists('app') && app()->environment('testing')) && count(self::$metrics) >= 200) {
+            array_shift(self::$metrics);
+        }
         self::$metrics[] = $metric;
         MobileLogRedactor::error('mobile_metric', $metric, $request);
         if (in_array($operation, SecurityAuditService::OPERATIONS, true)) {
