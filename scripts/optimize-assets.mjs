@@ -15,12 +15,12 @@ let dirty = false;
 function compactI18n(file) {
   let src = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   const start = src.indexOf('var payload = {');
-  const end = src.indexOf('\n};\n', start);
+  const end = src.indexOf('};\n', start);
   if (start < 0 || end < 0) throw new Error('i18n payload markers not found');
   const open = start + 'var payload = '.length;
-  const json = src.slice(open, end + 2);
+  const json = src.slice(open, end + 1);
   const compact = JSON.stringify(JSON.parse(json));
-  const next = src.slice(0, open) + compact + src.slice(end + 2);
+  const next = src.slice(0, open) + compact + src.slice(end + 1);
   return next;
 }
 
@@ -47,7 +47,7 @@ function precompress(file) {
 
 const i18n = path.join(root, 'i18n-extra.js');
 write(i18n, compactI18n(i18n));
-for (const name of ['umi.js', 'i18n-extra.js', 'wallet-center.js', 'wallet-center.css']) {
+for (const name of ['umi.js', 'i18n-extra.js', 'wallet-center.js', 'wallet-center.css', 'theme-polish.css']) {
   precompress(path.join(root, name));
 }
 
