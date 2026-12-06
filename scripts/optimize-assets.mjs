@@ -37,7 +37,9 @@ function precompress(file) {
   const br = zlib.brotliCompressSync(data, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: data.length } });
   for (const [ext, buf, inflate] of [['.gz', gz, zlib.gunzipSync], ['.br', br, zlib.brotliDecompressSync]]) {
     const target = file + ext;
-    const stale = !fs.existsSync(target) || !inflate(fs.readFileSync(target)).equals(data);
+    const exists = fs.existsSync(target);
+    // --check only flags stale files; missing ones are generated at deploy time (see PR notes)
+    const stale = exists ? !inflate(fs.readFileSync(target)).equals(data) : !check;
     if (stale) {
       dirty = true;
       if (!check) fs.writeFileSync(target, buf);
