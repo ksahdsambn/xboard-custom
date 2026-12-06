@@ -11,7 +11,7 @@ DRY_RUN="${DRY_RUN:-0}"
 SKIP_COMPOSE="${SKIP_COMPOSE:-0}"
 SKIP_POST_DEPLOY="${SKIP_POST_DEPLOY:-0}"
 COMPOSE_BIN="${COMPOSE_BIN:-docker compose}"
-ALLOWED_PLUGINS=(StripePayment BepusdtPayment WalletCenter MobileApp)
+ALLOWED_PLUGINS=(StripePayment BepusdtPayment BinancePayment WalletCenter MobileApp)
 
 if [[ -z "${OFFICIAL_ROOT}" ]]; then
   echo "OFFICIAL_ROOT is required, for example: OFFICIAL_ROOT=/opt/xboard-official"
@@ -211,7 +211,7 @@ cat <<EOF
 Overlay deploy completed.
 
 Next checks:
-1. Confirm stripe_payment, bepusdt_payment, wallet_center and mobile_app are installed and enabled.
+1. Confirm stripe_payment, bepusdt_payment, binance_payment, wallet_center and mobile_app are installed and enabled.
 2. Confirm php artisan mobile-app:health returns ok=true for v0 and v1 routes.
 3. Open theme management and confirm ${THEME_NAME} is still the active theme.
 EOF

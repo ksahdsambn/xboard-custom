@@ -1,0 +1,532 @@
+<?php
+
+namespace Plugin\BinancePayment;
+
+use App\Contracts\PaymentInterface;
+use App\Exceptions\ApiException;
+use App\Models\Order;
+use App\Models\Payment;
+use App\Services\Plugin\AbstractPlugin;
+use App\Services\Plugin\HookManager;
+use Illuminate\Support\Facades\Log;
+use Plugin\BinancePayment\Services\BinancePayClient;
+use Plugin\BinancePayment\Services\WebhookVerifier;
+
+class Plugin extends AbstractPlugin implements PaymentInterface
+{
+    public const METHOD = 'BinancePay';
+    private const DEFAULT_EXPIRE_MINUTES = 60;
+    private const MIN_EXPIRE_MINUTES = 5;
+    private const MAX_EXPIRE_MINUTES = 1440;
+    private const ACK = '{"returnCode":"SUCCESS","returnMessage":null}';
+
+    public function boot(): void
+    {
+        $this->filter('available_payment_methods', function (array $methods): array {
+            if ($this->getConfig('enabled', true)) {
+                $methods[self::METHOD] = [
+                    'name' => $this->getConfig('display_name', 'Binance Pay'),
+                    'icon' => $this->getConfig('icon', 'Binance Pay'),
+                    'plugin_code' => $this->getPluginCode(),
+                    'type' => 'plugin',
+                ];
+            }
+
+            return $methods;
+        });
+
+        $this->listen('payment.notify.before', function ($payload): void {
+            if (!is_array($payload) || count($payload) < 3) {
+                return;
+            }
+
+            [$method, $uuid, $request] = $payload;
+            if ($method !== self::METHOD) {
+                return;
+            }
+
+            $payment = Payment::where('uuid', $uuid)
+                ->where('payment', self::METHOD)
+                ->first();
+
+            if (!$payment || !$payment->enable) {
+                $this->intercept(response('gate is not enable', 400));
+            }
+
+            $originalConfig = $this->getConfig();
+            $this->setConfig($this->normalizePaymentConfig($payment));
+
+            try {
+                $params = is_object($request) ? $request->input() : [];
+                if (is_object($request)) {
+                    $params['__request_content'] = (string) $request->getContent();
+                    $params['__request_headers'] = $this->flattenHeaders($request->headers->all());
+                }
+
+                $verify = $this->notify($params);
+                if (!$verify) {
+                    HookManager::call('payment.notify.failed', [$method, $uuid, $request]);
+                    $this->intercept(response('verify error', 422));
+                }
+
+                if (!is_array($verify)) {
+                    $this->intercept($verify);
+                }
+
+                $tradeNo = trim((string) ($verify['trade_no'] ?? ''));
+                $order = $tradeNo !== ''
+                    ? Order::where('trade_no', $tradeNo)->first()
+                    : null;
+
+                if (!$order) {
+                    $this->intercept($verify['custom_result'] ?? self::ACK);
+                }
+            } catch (\App\Services\Plugin\InterceptResponseException $e) {
+                throw $e;
+            } catch (\Throwable $e) {
+                Log::error($e);
+                $this->intercept(response('fail', 500));
+            } finally {
+                $this->setConfig($originalConfig);
+            }
+        }, 5);
+    }
+
+    public function form(): array
+    {
+        return [
+            'api_key' => [
+                'label' => 'API Key (Certificate SN)',
+                'type' => 'string',
+                'required' => true,
+                'description' => 'API identity key created in the Binance Merchant Admin Portal (Developers > API Management).',
+            ],
+            'secret_key' => [
+                'label' => 'API Secret Key',
+                'type' => 'string',
+                'required' => true,
+                'description' => 'API secret key paired with the API key. Used for HMAC-SHA512 request signing.',
+            ],
+            'fiat_currency' => [
+                'label' => 'Fiat Currency',
+                'type' => 'string',
+                'required' => true,
+                'default' => strtoupper((string) admin_setting('currency', 'USD')),
+                'description' => 'Fiat currency of your site prices (ISO code, e.g. USD, EUR). Binance converts it to USDT/USDC at checkout.',
+            ],
+            'support_pay_currency' => [
+                'label' => 'Allowed Pay Currencies',
+                'type' => 'string',
+                'default' => '',
+                'description' => 'Optional comma separated crypto whitelist, for example USDT,USDC. Empty allows all.',
+            ],
+            'order_name' => [
+                'label' => 'Order Name',
+                'type' => 'string',
+                'default' => (string) admin_setting('app_name', 'Xboard') . ' Subscription',
+                'description' => 'Goods name shown on the Binance checkout page (no emoji or special characters).',
+            ],
+            'goods_category' => [
+                'label' => 'Goods Category Code',
+                'type' => 'string',
+                'default' => 'Z000',
+                'description' => 'Binance goods category code. Z000 = Others, 6000 = Game & Recharge.',
+            ],
+            'expire_minutes' => [
+                'label' => 'Order Expiry (minutes)',
+                'type' => 'string',
+                'default' => (string) self::DEFAULT_EXPIRE_MINUTES,
+                'description' => 'How long the Binance order stays payable (5 - 1440).',
+            ],
+            'verify_with_query' => [
+                'label' => 'Confirm Paid via Query API (yes/no)',
+                'type' => 'string',
+                'default' => 'yes',
+                'description' => 'Recommended. After a verified webhook, also call the Query Order API before crediting the order.',
+            ],
+            'api_host' => [
+                'label' => 'API Host',
+                'type' => 'string',
+                'default' => BinancePayClient::DEFAULT_HOST,
+                'description' => 'Binance Pay API host. Keep the default unless Binance instructs otherwise.',
+            ],
+        ];
+    }
+
+    public function pay($order): array
+    {
+        $tradeNo = trim((string) ($order['trade_no'] ?? ''));
+        $totalAmount = (int) ($order['total_amount'] ?? 0);
+        $returnUrl = trim((string) ($order['return_url'] ?? ''));
+        $notifyUrl = trim((string) ($order['notify_url'] ?? ''));
+
+        if (!preg_match('/^[A-Za-z0-9]{1,32}$/', $tradeNo) || $totalAmount <= 0) {
+            throw new ApiException('Invalid Binance Pay order payload');
+        }
+
+        if ($returnUrl === '' || $notifyUrl === '') {
+            throw new ApiException('Missing Binance Pay callback url');
+        }
+
+        $fiat = $this->getFiat();
+        $payload = [
+            'env' => ['terminalType' => 'WEB'],
+            'merchantTradeNo' => $tradeNo,
+            'fiatAmount' => $this->toFiatAmount($totalAmount),
+            'fiatCurrency' => $fiat,
+            'goodsDetails' => [[
+                'goodsType' => '02',
+                'goodsCategory' => $this->getGoodsCategory(),
+                'referenceGoodsId' => $tradeNo,
+                'goodsName' => $this->resolveOrderName($order['product_name'] ?? null),
+            ]],
+            'orderExpireTime' => ((int) round(microtime(true) * 1000)) + $this->resolveExpireMinutes() * 60000,
+            'webhookUrl' => $this->limitUrl($notifyUrl, 'notify'),
+            // Echoed back verbatim (and signed) in webhooks and the query API; carries the fiat amount in cents.
+            'passThroughInfo' => $totalAmount . ':' . $fiat,
+        ];
+
+        $safeReturn = $this->limitUrl($returnUrl, 'return');
+        $payload['returnUrl'] = $safeReturn;
+        $payload['cancelUrl'] = $safeReturn;
+
+        $supportPay = $this->getSupportPayCurrency();
+        if ($supportPay !== null) {
+            $payload['supportPayCurrency'] = $supportPay;
+        }
+
+        $response = $this->client()->createOrder($payload);
+        $data = is_array($response['data'] ?? null) ? $response['data'] : [];
+        $checkoutUrl = (string) ($data['checkoutUrl'] ?? $data['universalUrl'] ?? '');
+        if (!preg_match('#^https://#i', $checkoutUrl)) {
+            throw new ApiException('Binance Pay checkout url is missing');
+        }
+
+        return [
+            'type' => 1,
+            'data' => $checkoutUrl,
+        ];
+    }
+
+    public function inspectNotification($params = []): array
+    {
+        $params = is_array($params) ? $params : [];
+
+        try {
+            [$body, $headers] = $this->extractRawRequest($params);
+            if ($body === '') {
+                return ['ok' => false, 'outcome' => 'invalid', 'error' => 'Empty Binance Pay webhook', 'http_status' => 400];
+            }
+
+            if (!$this->verifier()->verify($body, $headers)) {
+                return [
+                    'ok' => false,
+                    'outcome' => 'invalid',
+                    'error' => 'Invalid Binance Pay signature',
+                    'http_status' => 400,
+                ];
+            }
+
+            $envelope = json_decode($body, true);
+            if (!is_array($envelope) || ($envelope['bizType'] ?? '') !== 'PAY') {
+                return ['ok' => true, 'outcome' => 'ignored'];
+            }
+
+            $data = $envelope['data'] ?? [];
+            if (is_string($data)) {
+                $data = json_decode($data, true);
+            }
+            $data = is_array($data) ? $data : [];
+
+            $bizStatus = (string) ($envelope['bizStatus'] ?? '');
+            $outcome = match ($bizStatus) {
+                'PAY_SUCCESS' => 'paid',
+                'PAY_CLOSED' => 'expired',
+                default => 'ignored',
+            };
+
+            $tradeNo = trim((string) ($data['merchantTradeNo'] ?? ''));
+            $prepayId = trim((string) ($envelope['bizIdStr'] ?? $envelope['bizId'] ?? ''));
+            $callbackNo = trim((string) ($data['transactionId'] ?? ''));
+            $passThrough = (string) ($data['passThroughInfo'] ?? '');
+
+            if ($outcome === 'paid') {
+                if ($tradeNo === '' || !$this->confirmPaidByQuery($tradeNo, $prepayId, $passThrough)) {
+                    return [
+                        'ok' => false,
+                        'outcome' => 'invalid',
+                        'error' => 'Binance Pay payment could not be confirmed',
+                        'http_status' => 422,
+                        'trade_no' => $tradeNo !== '' ? $tradeNo : null,
+                    ];
+                }
+            }
+
+            [$cents, $fiat] = $this->parsePassThrough($passThrough);
+
+            return [
+                'ok' => true,
+                'outcome' => $outcome,
+                'trade_no' => $tradeNo !== '' ? $tradeNo : null,
+                'callback_no' => $callbackNo !== '' ? $callbackNo : ($prepayId !== '' ? $prepayId : null),
+                'amount' => $cents,
+                'currency' => $fiat ?? strtoupper((string) ($data['currency'] ?? '')),
+                'event_type' => $bizStatus,
+                'meta' => [
+                    'gateway' => self::METHOD,
+                    'prepay_id' => $prepayId !== '' ? $prepayId : null,
+                    'pay_currency' => $data['currency'] ?? null,
+                    'pay_total_fee' => $data['totalFee'] ?? null,
+                ],
+            ];
+        } catch (ApiException $exception) {
+            return [
+                'ok' => false,
+                'outcome' => 'invalid',
+                'error' => $exception->getMessage(),
+                'http_status' => 400,
+            ];
+        } catch (\Throwable $exception) {
+            Log::error($exception);
+
+            return [
+                'ok' => false,
+                'outcome' => 'invalid',
+                'error' => 'fail',
+                'http_status' => 500,
+            ];
+        }
+    }
+
+    public function notify($params)
+    {
+        $inspection = $this->inspectNotification($params);
+        if (!$inspection['ok']) {
+            Log::warning('Binance Pay notify rejected', [
+                'uuid' => $this->getConfig('uuid'),
+                'message' => $inspection['error'] ?? 'invalid',
+            ]);
+
+            return response((string) ($inspection['error'] ?? 'verify error'), (int) ($inspection['http_status'] ?? 400));
+        }
+
+        if (($inspection['outcome'] ?? '') !== 'paid') {
+            return self::ACK;
+        }
+
+        $tradeNo = trim((string) ($inspection['trade_no'] ?? ''));
+        $callbackNo = trim((string) ($inspection['callback_no'] ?? ''));
+        if ($tradeNo === '' || $callbackNo === '') {
+            return false;
+        }
+
+        $order = Order::where('trade_no', $tradeNo)->first();
+        if (!$order) {
+            Log::warning('Binance Pay webhook ignored because order does not exist', ['trade_no' => $tradeNo]);
+
+            return self::ACK;
+        }
+
+        if ($order->status !== Order::STATUS_PENDING) {
+            return self::ACK;
+        }
+
+        $expectedAmount = (int) $order->total_amount + (int) ($order->handling_amount ?? 0);
+        $callbackAmount = $inspection['amount'] ?? null;
+        if ($callbackAmount === null || (int) $callbackAmount !== $expectedAmount) {
+            Log::warning('Binance Pay webhook amount mismatch', [
+                'trade_no' => $tradeNo,
+                'expected_amount' => $expectedAmount,
+                'callback_amount' => $callbackAmount,
+            ]);
+
+            return false;
+        }
+
+        return [
+            'trade_no' => $tradeNo,
+            'callback_no' => $callbackNo,
+            'custom_result' => self::ACK,
+        ];
+    }
+
+    private function confirmPaidByQuery(string $tradeNo, string $prepayId, string $passThrough): bool
+    {
+        if (!$this->shouldQuery()) {
+            return true;
+        }
+
+        try {
+            $result = $this->client()->queryOrder($tradeNo);
+        } catch (\Throwable $exception) {
+            Log::warning('Binance Pay query failed', ['trade_no' => $tradeNo, 'message' => $exception->getMessage()]);
+
+            return false;
+        }
+
+        $data = is_array($result['data'] ?? null) ? $result['data'] : [];
+        if (($data['status'] ?? '') !== 'PAID' || ($data['merchantTradeNo'] ?? $tradeNo) !== $tradeNo) {
+            Log::warning('Binance Pay query did not confirm payment', ['trade_no' => $tradeNo, 'status' => $data['status'] ?? null]);
+
+            return false;
+        }
+
+        if ($prepayId !== '' && ($data['prepayId'] ?? $prepayId) !== $prepayId) {
+            return false;
+        }
+
+        return !isset($data['passThroughInfo']) || $passThrough === '' || (string) $data['passThroughInfo'] === $passThrough;
+    }
+
+    /** @return array{0:?int,1:?string} */
+    private function parsePassThrough(string $value): array
+    {
+        if (!preg_match('/^(\d{1,12}):([A-Z]{3})$/', $value, $m)) {
+            return [null, null];
+        }
+
+        return [(int) $m[1], $m[2]];
+    }
+
+    /** @return array{0:string,1:array<string,string>} */
+    private function extractRawRequest(array $params): array
+    {
+        $body = (string) ($params['__request_content'] ?? '');
+        $headers = is_array($params['__request_headers'] ?? null) ? $params['__request_headers'] : [];
+
+        if ($body === '') {
+            try {
+                $body = (string) request()->getContent();
+            } catch (\Throwable) {
+                $body = '';
+            }
+        }
+
+        if ($headers === []) {
+            try {
+                $headers = $this->flattenHeaders(request()->headers->all());
+            } catch (\Throwable) {
+                $headers = [];
+            }
+        }
+
+        return [$body, array_change_key_case($headers, CASE_LOWER)];
+    }
+
+    private function flattenHeaders(array $headers): array
+    {
+        $flat = [];
+        foreach ($headers as $name => $value) {
+            $flat[strtolower((string) $name)] = is_array($value) ? (string) ($value[0] ?? '') : (string) $value;
+        }
+
+        return $flat;
+    }
+
+    protected function client(): BinancePayClient
+    {
+        return new BinancePayClient(
+            trim((string) $this->getConfig('api_key')),
+            trim((string) $this->getConfig('secret_key')),
+            $this->getHost()
+        );
+    }
+
+    private function verifier(): WebhookVerifier
+    {
+        return new WebhookVerifier($this->client(), sha1(trim((string) $this->getConfig('api_key'))));
+    }
+
+    private function getHost(): string
+    {
+        $host = rtrim(trim((string) $this->getConfig('api_host', BinancePayClient::DEFAULT_HOST)), '/');
+        if ($host === '') {
+            return BinancePayClient::DEFAULT_HOST;
+        }
+
+        if (!preg_match('#^https://#i', $host)) {
+            throw new ApiException('Binance Pay API host must use https');
+        }
+
+        return $host;
+    }
+
+    private function getFiat(): string
+    {
+        $fiat = strtoupper(trim((string) $this->getConfig('fiat_currency', admin_setting('currency', 'USD'))));
+        if (!preg_match('/^[A-Z]{3}$/', $fiat)) {
+            throw new ApiException('Binance Pay fiat currency is invalid');
+        }
+
+        return $fiat;
+    }
+
+    private function getGoodsCategory(): string
+    {
+        $category = strtoupper(trim((string) $this->getConfig('goods_category', 'Z000')));
+
+        return preg_match('/^[0-9A-F]000$|^Z000$/', $category) ? $category : 'Z000';
+    }
+
+    private function getSupportPayCurrency(): ?string
+    {
+        $value = strtoupper(preg_replace('/[^A-Za-z,]/', '', (string) $this->getConfig('support_pay_currency')) ?? '');
+
+        return $value !== '' ? $value : null;
+    }
+
+    private function resolveOrderName(mixed $override): string
+    {
+        $name = trim((string) $override);
+        if ($name === '') {
+            $name = trim((string) $this->getConfig('order_name', (string) admin_setting('app_name', 'Xboard') . ' Subscription'));
+        }
+
+        // Binance rejects quotes, backslashes and emoji in goods names.
+        $name = preg_replace('/[^\p{L}\p{N} \-_.,()]/u', '', $name) ?? '';
+        $name = trim(mb_substr($name, 0, 120));
+
+        return $name !== '' ? $name : 'Subscription';
+    }
+
+    private function resolveExpireMinutes(): int
+    {
+        $minutes = (int) ($this->getConfig('expire_minutes') ?: self::DEFAULT_EXPIRE_MINUTES);
+
+        return max(self::MIN_EXPIRE_MINUTES, min(self::MAX_EXPIRE_MINUTES, $minutes));
+    }
+
+    private function shouldQuery(): bool
+    {
+        return !in_array(strtolower(trim((string) $this->getConfig('verify_with_query', 'yes'))), ['no', 'false', '0', 'off'], true);
+    }
+
+    private function limitUrl(string $url, string $label): string
+    {
+        if (!preg_match('#^https?://#i', $url) || strlen($url) > 256) {
+            throw new ApiException("Binance Pay {$label} url is invalid or longer than 256 characters");
+        }
+
+        return $url;
+    }
+
+    private function toFiatAmount(int $amountInCents): float
+    {
+        return round($amountInCents / 100, 2);
+    }
+
+    private function normalizePaymentConfig(Payment $payment): array
+    {
+        $config = is_string($payment->config) ? json_decode($payment->config, true) : $payment->config;
+        if (!is_array($config)) {
+            $config = [];
+        }
+
+        $config['enable'] = $payment->enable;
+        $config['id'] = $payment->id;
+        $config['uuid'] = $payment->uuid;
+        $config['notify_domain'] = $payment->notify_domain ?? '';
+
+        return $config;
+    }
+}

@@ -1,6 +1,6 @@
 {
   "taskId": "TASK-036",
-  "allowedPluginDirs": ["StripePayment", "BepusdtPayment", "WalletCenter", "MobileApp"],
+  "allowedPluginDirs": ["StripePayment", "BepusdtPayment", "BinancePayment", "WalletCenter", "MobileApp"],
   "healthCommand": "mobile-app:health",
   "postDeploy": "plugins/MobileApp/bin/post-deploy.php",
   "forbiddenTags": ["latest", "main", "master"],
