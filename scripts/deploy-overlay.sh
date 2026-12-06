@@ -11,7 +11,7 @@ DRY_RUN="${DRY_RUN:-0}"
 SKIP_COMPOSE="${SKIP_COMPOSE:-0}"
 SKIP_POST_DEPLOY="${SKIP_POST_DEPLOY:-0}"
 COMPOSE_BIN="${COMPOSE_BIN:-docker compose}"
-ALLOWED_PLUGINS=(StripePayment BepusdtPayment WalletCenter MobileApp)
+ALLOWED_PLUGINS=(StripePayment BepusdtPayment BinancePayment WalletCenter MobileApp)
 
 if [[ -z "${OFFICIAL_ROOT}" ]]; then
   echo "OFFICIAL_ROOT is required, for example: OFFICIAL_ROOT=/opt/xboard-official"
@@ -162,8 +162,27 @@ refresh_theme_if_possible() {
   )
 }
 
+# Regenerate precompressed siblings (.gz/.br are git-ignored except umi.js) so nginx gzip_static /
+# brotli_static never serves a stale copy of an updated asset. Without node, drop untracked ones.
+prepare_theme_assets() {
+  local assets_dir="${CUSTOM_ROOT}/theme/${THEME_NAME}/assets"
+  if [[ "${DRY_RUN}" == "1" || ! -d "${assets_dir}" ]]; then
+    return 0
+  fi
+
+  if command -v node >/dev/null 2>&1 && [[ -f "${CUSTOM_ROOT}/scripts/optimize-assets.mjs" && "${THEME_NAME}" == "XboardCustom" ]]; then
+    node "${CUSTOM_ROOT}/scripts/optimize-assets.mjs"
+    return 0
+  fi
+
+  echo "node not available: removing untracked precompressed theme assets"
+  find "${assets_dir}" -maxdepth 1 -type f \( -name '*.gz' -o -name '*.br' \) \
+    ! -name 'umi.js.gz' ! -name 'umi.js.br' -delete
+}
+
 assert_overlay_allowlist
 resolve_web_service
+prepare_theme_assets
 
 for plugin in "${ALLOWED_PLUGINS[@]}"; do
   sync_dir "${CUSTOM_ROOT}/plugins/${plugin}" "${OFFICIAL_ROOT}/plugins/${plugin}"
@@ -211,7 +230,7 @@ cat <<EOF
 Overlay deploy completed.
 
 Next checks:
-1. Confirm stripe_payment, bepusdt_payment, wallet_center and mobile_app are installed and enabled.
+1. Confirm stripe_payment, bepusdt_payment, binance_payment, wallet_center and mobile_app are installed and enabled.
 2. Confirm php artisan mobile-app:health returns ok=true for v0 and v1 routes.
 3. Open theme management and confirm ${THEME_NAME} is still the active theme.
 EOF

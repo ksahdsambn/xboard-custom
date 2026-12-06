@@ -39,7 +39,7 @@ try {
     $official = (string) file_get_contents('/audit/xboard-custom-scripts/update-official-from-git.sh');
     check(
         'overlay_script_allowlist_includes_mobile_app_only_plugins',
-        str_contains($overlay, 'ALLOWED_PLUGINS=(StripePayment BepusdtPayment WalletCenter MobileApp)')
+        str_contains($overlay, 'ALLOWED_PLUGINS=(StripePayment BepusdtPayment BinancePayment WalletCenter MobileApp)')
         && str_contains($overlay, 'post-deploy.php')
         && !str_contains($overlay, 'sync_dir "${CUSTOM_ROOT}/app"'),
         ['hasMobileApp' => str_contains($overlay, 'MobileApp')]
@@ -126,7 +126,7 @@ try {
     @mkdir($simOfficial . '/storage/theme', 0777, true);
     @mkdir($simOfficial . '/app', 0777, true);
     file_put_contents($simOfficial . '/app/Kernel.php', "official-core\n");
-    foreach (['StripePayment', 'BepusdtPayment', 'WalletCenter', 'MobileApp'] as $plugin) {
+    foreach (['StripePayment', 'BepusdtPayment', 'BinancePayment', 'WalletCenter', 'MobileApp'] as $plugin) {
         @mkdir($simCustom . '/plugins/' . $plugin, 0777, true);
         file_put_contents($simCustom . '/plugins/' . $plugin . '/marker.txt', $plugin);
         @mkdir($simOfficial . '/plugins/' . $plugin, 0777, true);

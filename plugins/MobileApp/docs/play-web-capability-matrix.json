@@ -4,6 +4,7 @@
     "walletTopup": false,
     "stripeUrl": false,
     "bepusdt": false,
+    "binancePay": false,
     "webCheckout": false,
     "walletAutoRenew": false
   },

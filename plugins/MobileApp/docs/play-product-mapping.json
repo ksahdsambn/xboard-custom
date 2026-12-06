@@ -5,7 +5,7 @@
   "uniqueProduct": ["package_name", "product_id", "environment"],
   "sellableRequires": ["enabled", "currentEnvironment", "matchingPackage", "planShowAndSell", "planHasCapacity"],
   "ignoredClientClaims": ["price", "planId", "duration", "expiresAt", "trafficLimit"],
-  "forbiddenSellableFields": ["stripeUrl", "bepusdt", "walletTopup", "webCheckout", "prices", "id", "groupId"],
+  "forbiddenSellableFields": ["stripeUrl", "bepusdt", "binancePay", "walletTopup", "webCheckout", "prices", "id", "groupId"],
   "admin": {
     "list": "GET /admin/play-products",
     "upsert": "PUT /admin/play-products",

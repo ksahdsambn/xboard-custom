@@ -2,3 +2,7 @@ release/
 *.zip
 .DS_Store
 Thumbs.db
+theme/XboardCustom/assets/*.gz
+theme/XboardCustom/assets/*.br
+!theme/XboardCustom/assets/umi.js.gz
+!theme/XboardCustom/assets/umi.js.br

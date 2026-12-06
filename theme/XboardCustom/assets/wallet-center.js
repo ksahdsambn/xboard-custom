@@ -29,6 +29,10 @@
   var placeTimer = 0;
   var findTimer = 0;
   var topupPollTimer = 0;
+  var topupPollCount = 0;
+  var TOPUP_POLL_MAX = 100;
+  var FIND_LOOP_MAX_TICKS = 300;
+  var busy = {};
 
   function buildTextCatalog() {
     var base = {
@@ -336,6 +340,7 @@
     var el = document.createElement("div");
     el.className = "xc-wallet-toast" + (tone ? " is-" + tone : "");
     el.textContent = message;
+    el.setAttribute("role", tone === "error" ? "alert" : "status");
     dom.toast.appendChild(el);
     setTimeout(function () { el.remove(); }, 3200);
   }
@@ -440,9 +445,11 @@
 
   function startFindLoop() {
     if (findTimer) return;
+    var ticks = 0;
     findTimer = setInterval(function () {
       var parsed = parseHash(location.hash);
-      if (!parsed.isWallet) {
+      ticks += 1;
+      if (!parsed.isWallet || ticks > FIND_LOOP_MAX_TICKS) {
         clearInterval(findTimer);
         findTimer = 0;
         return;
@@ -609,7 +616,7 @@
     dom.panel.setAttribute("dir", isRtlLocale(state.locale) ? "rtl" : "ltr");
 
     if (state.loading) {
-      dom.panel.innerHTML = '<div class="xc-wallet-head"><div><h2>' + esc(t("title")) + "</h2></div></div><div class=\"xc-wallet-body\"><p class=\"xc-wallet-note\">" + esc(t("loading")) + "</p></div>";
+      dom.panel.innerHTML = '<div class="xc-wallet-head"><div><h2>' + esc(t("title")) + "</h2></div></div><div class=\"xc-wallet-body\"><div class=\"xc-wallet-skeleton\" role=\"status\" aria-label=\"" + esc(t("loading")) + "\"><i></i><i></i><i></i></div></div>";
       attachPanel();
       return;
     }
@@ -628,7 +635,7 @@
     var section = currentSection();
 
     var tabs = ["checkin", "topup", "renew"].map(function (key) {
-      return '<button type="button" class="xc-wallet-tab' + (section === key ? " is-active" : "") + '" data-xc="section" data-section="' + key + '">' + esc(t(key)) + "</button>";
+      return '<button type="button" class="xc-wallet-tab' + (section === key ? " is-active" : "") + '" aria-pressed="' + (section === key ? "true" : "false") + '" data-xc="section" data-section="' + key + '">' + esc(t(key)) + "</button>";
     }).join("");
 
     var checkinBody = isFeatureDisabled(state.checkin.error)
@@ -713,7 +720,29 @@
     return el ? Number(el.value) : 0;
   }
 
-  async function claim() {
+  async function once(key, fn) {
+    if (busy[key]) return;
+    busy[key] = true;
+    try {
+      await fn();
+    } finally {
+      busy[key] = false;
+    }
+  }
+
+  function claim() {
+    return once("claim", doClaim);
+  }
+
+  function createTopup() {
+    return once("topup", doCreateTopup);
+  }
+
+  function toggleRenew(current) {
+    return once("renew", function () { return doToggleRenew(current); });
+  }
+
+  async function doClaim() {
     if (!window.confirm(t("confirmClaim"))) return;
     try {
       await api("/api/v1/wallet-center/checkin/claim", { method: "POST", body: {} });
@@ -724,7 +753,7 @@
     load(true);
   }
 
-  async function createTopup() {
+  async function doCreateTopup() {
     var amount = amountCents((dom.panel.querySelector("#xc-topup-amount") || {}).value || "");
     var payment = paymentId();
     if (!amount || !payment) return toast(t("failed"), "error");
@@ -748,7 +777,7 @@
     load(true);
   }
 
-  async function toggleRenew(current) {
+  async function doToggleRenew(current) {
     if (!window.confirm(current ? t("confirmRenewOff") : t("confirmRenewOn"))) return;
     try {
       await api("/api/v1/wallet-center/auto-renew/config", { method: "POST", body: { enabled: !current } });
@@ -761,6 +790,8 @@
 
   function csvCell(value) {
     var textValue = String(value == null ? "" : value);
+    // neutralise spreadsheet formula injection (=, +, -, @, tab, CR)
+    if (/^[=+\-@\t\r]/.test(textValue) && !/^-?\d+(\.\d+)?$/.test(textValue)) textValue = "'" + textValue;
     if (/[",\n\r]/.test(textValue)) return '"' + textValue.replace(/"/g, '""') + '"';
     return textValue;
   }
@@ -899,7 +930,7 @@
     var extras = ["checkin", "topup", "renew"].filter(function (key) { return key !== loadedSection; });
     var run = function () {
       extras.forEach(function (key) {
-        fetchSection(key).then(function (pack) { applySectionPayload(key, pack); });
+        fetchSection(key).then(function (pack) { applySectionPayload(key, pack); }).catch(function () {});
       });
     };
     if (typeof window.requestIdleCallback === "function") {
@@ -915,9 +946,25 @@
       topupPollTimer = 0;
     }
     var order = state.topup && state.topup.detail && state.topup.detail.order;
-    if (!order || !state.route.isWallet) return;
-    if (/paid|expired|cancelled|refunded/i.test(order.status_label || "")) return;
-    topupPollTimer = setTimeout(function () { load(true); }, 3000);
+    if (!order || !state.route.isWallet) {
+      topupPollCount = 0;
+      return;
+    }
+    if (/paid|expired|cancelled|refunded/i.test(order.status_label || "")) {
+      topupPollCount = 0;
+      return;
+    }
+    if (topupPollCount >= TOPUP_POLL_MAX) return;
+    // back off, and stay quiet while the tab is hidden
+    var delay = document.hidden ? 15000 : topupPollCount < 20 ? 3000 : 8000;
+    topupPollTimer = setTimeout(function () {
+      if (document.hidden) {
+        scheduleTopupPoll();
+        return;
+      }
+      topupPollCount += 1;
+      load(true);
+    }, delay);
   }
 
   function init() {
