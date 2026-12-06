@@ -31,6 +31,15 @@ function write(file, content) {
   if (!check) fs.writeFileSync(file, content);
 }
 
+// a corrupt or truncated sibling counts as stale instead of aborting the run
+function inflatesTo(inflate, target, data) {
+  try {
+    return inflate(fs.readFileSync(target)).equals(data);
+  } catch {
+    return false;
+  }
+}
+
 function precompress(file) {
   const data = fs.readFileSync(file);
   const gz = zlib.gzipSync(data, { level: 9 });
@@ -39,7 +48,7 @@ function precompress(file) {
     const target = file + ext;
     const exists = fs.existsSync(target);
     // --check only flags stale files; missing ones are generated at deploy time (see PR notes)
-    const stale = exists ? !inflate(fs.readFileSync(target)).equals(data) : !check;
+    const stale = exists ? !inflatesTo(inflate, target, data) : !check;
     if (stale) {
       dirty = true;
       if (!check) fs.writeFileSync(target, buf);

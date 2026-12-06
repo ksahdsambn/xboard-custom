@@ -162,8 +162,27 @@ refresh_theme_if_possible() {
   )
 }
 
+# Regenerate precompressed siblings (.gz/.br are git-ignored except umi.js) so nginx gzip_static /
+# brotli_static never serves a stale copy of an updated asset. Without node, drop untracked ones.
+prepare_theme_assets() {
+  local assets_dir="${CUSTOM_ROOT}/theme/${THEME_NAME}/assets"
+  if [[ "${DRY_RUN}" == "1" || ! -d "${assets_dir}" ]]; then
+    return 0
+  fi
+
+  if command -v node >/dev/null 2>&1 && [[ -f "${CUSTOM_ROOT}/scripts/optimize-assets.mjs" && "${THEME_NAME}" == "XboardCustom" ]]; then
+    node "${CUSTOM_ROOT}/scripts/optimize-assets.mjs"
+    return 0
+  fi
+
+  echo "node not available: removing untracked precompressed theme assets"
+  find "${assets_dir}" -maxdepth 1 -type f \( -name '*.gz' -o -name '*.br' \) \
+    ! -name 'umi.js.gz' ! -name 'umi.js.br' -delete
+}
+
 assert_overlay_allowlist
 resolve_web_service
+prepare_theme_assets
 
 for plugin in "${ALLOWED_PLUGINS[@]}"; do
   sync_dir "${CUSTOM_ROOT}/plugins/${plugin}" "${OFFICIAL_ROOT}/plugins/${plugin}"
