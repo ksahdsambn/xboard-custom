@@ -122,8 +122,11 @@ class TopupGatewayService
                 throw new ApiException('WalletCenter topup payment plugin does not implement payment interface');
             }
 
-            $plugin->setConfig($this->normalizePaymentConfig($payment));
-            return $plugin;
+            // Never mutate the shared plugin instance: under Octane it is reused across requests, and
+            // its hooks (payment.notify.before) would otherwise run with this channel's credentials.
+            $instance = clone $plugin;
+            $instance->setConfig($this->normalizePaymentConfig($payment));
+            return $instance;
         }
 
         throw new ApiException('WalletCenter topup payment plugin is not enabled');

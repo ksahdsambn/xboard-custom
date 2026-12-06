@@ -20,6 +20,12 @@ class VerifyGoogleRtdn
 
     public function handle(Request $request, Closure $next): Response
     {
+        // The fixture channel token and signature scheme are public (they live in this repository),
+        // so they can only authenticate callbacks in the isolated test environment. Real Google
+        // Pub/Sub push authentication is not implemented yet: reject everything else (fail closed).
+        if (!(function_exists('app') && app()->environment('testing'))) {
+            return MobileEnvelope::fail('PURCHASE_INVALID', 401, 'Google platform callback rejected');
+        }
         $fixture = (string) $request->header('X-Mobile-Rtdn-Test', '');
         $token = (string) $request->header('X-Goog-Channel-Token', '');
         $signature = (string) $request->header('X-Mobile-Rtdn-Signature', '');

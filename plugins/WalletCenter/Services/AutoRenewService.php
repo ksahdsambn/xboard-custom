@@ -423,7 +423,7 @@ class AutoRenewService
 
         $plan = $user->plan_id ? Plan::query()->find($user->plan_id) : null;
         $sourceOrder = $this->findSourceOrder($user, $setting);
-        $period = $sourceOrder ? PlanService::getPeriodKey((string) $sourceOrder->period) : ($setting->period ?: null);
+        $period = $sourceOrder ? PlanService::getPeriodKey((string) $sourceOrder->period) : ($setting?->period ?: null);
         $amount = $this->resolveAmount($plan, $period);
         $expiredAt = $this->normalizeTimestamp($user->expired_at);
         $dueAt = $expiredAt ? $this->createFromTimestamp($expiredAt)->subHours($windowHours) : null;

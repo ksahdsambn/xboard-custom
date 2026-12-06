@@ -94,6 +94,20 @@ final class AuthAdapter
         return $dto;
     }
 
+    /**
+     * Same identity normalisation as the core (User::normalizeEmail on current Xboard: NFC, lower-case,
+     * IDN domain). Verification codes are cached under this key, so the mobile flow must match the
+     * core RegisterService/LoginService lookups or codes silently fail to validate.
+     */
+    public static function normalizeEmail(string $email): string
+    {
+        if (method_exists(User::class, 'normalizeEmail')) {
+            return User::normalizeEmail($email);
+        }
+
+        return strtolower(trim($email));
+    }
+
     public static function opaqueAccountId(User $user): string
     {
         return hash('sha256', self::ACCOUNT_ID_PREFIX . $user->id);
@@ -116,7 +130,8 @@ final class AuthAdapter
     public function sendEmailCode(Request $request): array
     {
         $this->assertCaptcha($request);
-        $email = strtolower(trim((string) $request->input('email')));
+        $inputEmail = trim((string) $request->input('email'));
+        $email = self::normalizeEmail($inputEmail);
         if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
             throw new MobileApiException('AUTH_EMAIL_RESTRICTED', 400);
         }
@@ -125,7 +140,10 @@ final class AuthAdapter
             if (!$registered) {
                 $allowed = Helper::getEmailSuffix();
                 $suffix = substr((string) strrchr($email, '@'), 1);
-                if (!is_array($allowed) || !in_array($suffix, $allowed, true)) {
+                $suffixAllowed = method_exists(Helper::class, 'emailSuffixVerify')
+                    ? (is_array($allowed) && Helper::emailSuffixVerify($inputEmail, $allowed))
+                    : (is_array($allowed) && in_array($suffix, $allowed, true));
+                if (!$suffixAllowed) {
                     throw new MobileApiException('AUTH_EMAIL_RESTRICTED', 400);
                 }
             }

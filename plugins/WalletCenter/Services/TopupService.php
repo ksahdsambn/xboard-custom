@@ -219,7 +219,9 @@ class TopupService
 
     public function processNotification(string $method, string $uuid, Request $request): array
     {
-        $payment = $this->paymentChannelService->findPaymentByMethodAndUuid($method, $uuid, false);
+        // Same rule as the core PaymentController: a disabled gateway must not settle callbacks
+        // (disabling a channel is how an operator cuts off a leaked or compromised credential).
+        $payment = $this->paymentChannelService->findPaymentByMethodAndUuid($method, $uuid, true);
         if (!$payment || !$this->gatewayService->supportsMethod($payment->payment)) {
             return [
                 'response' => response('gate is not enable', 400),

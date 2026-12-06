@@ -26,7 +26,7 @@ class AuthController extends PluginController
         $this->hydrate($request);
         MobileAuthThrottle::hit('register', $request);
         $this->assertShape($request, [
-            'email' => 'required|email:strict',
+            'email' => 'required|email:strict|max:64',
             'password' => 'required|min:8',
         ]);
         $data = $this->adapter->register($request);
@@ -40,7 +40,7 @@ class AuthController extends PluginController
         MobileAuthThrottle::hit('login', $request);
         $this->adapter->assertCaptcha($request);
         $this->assertShape($request, [
-            'email' => 'required|email:strict',
+            'email' => 'required|email:strict|max:64',
             'password' => 'required|min:8',
         ], 'AUTH_CREDENTIALS_INVALID');
         $data = $this->adapter->login((string) $request->input('email'), (string) $request->input('password'));
@@ -52,7 +52,7 @@ class AuthController extends PluginController
         $this->guardEnabled();
         $this->hydrate($request);
         MobileAuthThrottle::hit('email-code', $request);
-        $this->assertShape($request, ['email' => 'required|email:strict'], 'AUTH_EMAIL_RESTRICTED');
+        $this->assertShape($request, ['email' => 'required|email:strict|max:64'], 'AUTH_EMAIL_RESTRICTED');
         $data = $this->adapter->sendEmailCode($request);
         return MobileEnvelope::success($data);
     }
@@ -64,11 +64,11 @@ class AuthController extends PluginController
         MobileAuthThrottle::hit('password-reset', $request);
         $this->adapter->assertCaptcha($request);
         $this->assertShape($request, [
-            'email' => 'required|email:strict',
+            'email' => 'required|email:strict|max:64',
             'password' => 'required|min:8',
             'email_code' => 'required',
         ]);
-        $email = strtolower(trim((string) $request->input('email')));
+        $email = AuthAdapter::normalizeEmail((string) $request->input('email'));
         if (!User::byEmail($email)->exists()) {
             throw new MobileApiException('AUTH_EMAIL_CODE_INVALID', 400);
         }

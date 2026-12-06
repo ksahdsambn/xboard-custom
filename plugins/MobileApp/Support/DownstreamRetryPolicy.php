@@ -24,20 +24,29 @@ final class DownstreamRetryPolicy
      * @param callable():T $fn
      * @return T
      */
+    private static function record(string $op, int $attempt, bool $ok): void
+    {
+        // Long-lived Octane workers keep statics between requests: keep only a bounded window.
+        if (count(self::$calls) >= 200) {
+            array_shift(self::$calls);
+        }
+        self::$calls[] = ['op' => $op, 'attempt' => $attempt, 'ok' => $ok];
+    }
+
     public static function run(string $op, callable $fn): mixed
     {
         $last = null;
         for ($attempt = 1; $attempt <= self::MAX_ATTEMPTS; $attempt++) {
             try {
                 $result = $fn();
-                self::$calls[] = ['op' => $op, 'attempt' => $attempt, 'ok' => true];
+                self::record($op, $attempt, true);
                 return $result;
             } catch (MobileApiException $exception) {
-                self::$calls[] = ['op' => $op, 'attempt' => $attempt, 'ok' => false];
+                self::record($op, $attempt, false);
                 throw $exception;
             } catch (Throwable $exception) {
                 $last = $exception;
-                self::$calls[] = ['op' => $op, 'attempt' => $attempt, 'ok' => false];
+                self::record($op, $attempt, false);
                 if ($attempt >= self::MAX_ATTEMPTS) {
                     MobileLogRedactor::error('downstream_exhausted', [
                         'op' => $op,

@@ -2,9 +2,15 @@
 
 namespace Plugin\MobileApp\Adapters;
 
+use Plugin\MobileApp\Exceptions\MobileApiException;
+
 /**
  * Development Play Developer API adapter. Isolated tests use an in-process
  * fixture catalog. This class does not call production Google endpoints.
+ *
+ * The fixture catalog uses publicly known purchase tokens ("tok-purchased", ...), so it is only
+ * served when the application runs in the "testing" environment. Everywhere else lookups fail
+ * closed as DOWNSTREAM_UNAVAILABLE instead of granting fixture entitlements to real accounts.
  */
 final class PlayDeveloperAdapter
 {
@@ -57,8 +63,21 @@ final class PlayDeveloperAdapter
         $this->overrides[$token] = array_merge($base, $extra, ['playStatus' => $status]);
     }
 
+    public static function fixturesAllowed(): bool
+    {
+        return function_exists('app') && app()->environment('testing');
+    }
+
+    private static function assertFixturesAllowed(): void
+    {
+        if (!self::fixturesAllowed()) {
+            throw new MobileApiException('DOWNSTREAM_UNAVAILABLE', 503);
+        }
+    }
+
     public function getSubscription(string $package, string $token): ?array
     {
+        self::assertFixturesAllowed();
         unset($package);
         if ($this->failNextLookups > 0) {
             $this->failNextLookups--;
@@ -72,6 +91,7 @@ final class PlayDeveloperAdapter
 
     public function getSubscriptionByHash(string $hash): ?array
     {
+        self::assertFixturesAllowed();
         $tokens = array_unique(array_merge(array_keys($this->overrides), [
             'tok-pending', 'tok-purchased', 'tok-renewal', 'tok-canceled', 'tok-expired',
             'tok-refunded', 'tok-revoked', 'tok-grace', 'tok-hold', 'tok-restore',
@@ -87,6 +107,7 @@ final class PlayDeveloperAdapter
 
     public function acknowledge(string $package, string $productId, string $token): void
     {
+        self::assertFixturesAllowed();
         unset($package, $productId);
         $this->acknowledgeCalls++;
         $this->acknowledgedTokens[] = hash('sha256', $token);

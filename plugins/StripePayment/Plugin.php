@@ -185,9 +185,10 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                 'checkout.session.async_payment_failed',
                 'payment_intent.payment_failed',
                 'payment_intent.canceled' => 'cancelled',
-                'charge.refunded',
-                'charge.refund.updated',
-                'refund.created' => 'refunded',
+                // Only a completed full refund reverses the order. refund.created / charge.refund.updated
+                // also fire for pending or failed refunds, and charge.refunded fires for partial refunds;
+                // treating those as "refunded" made WalletCenter claw back the whole top-up amount.
+                'charge.refunded' => (($object['refunded'] ?? false) === true) ? 'refunded' : 'ignored',
                 default => 'ignored',
             };
 
