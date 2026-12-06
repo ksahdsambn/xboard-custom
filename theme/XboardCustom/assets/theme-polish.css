@@ -1,33 +1,10 @@
 /* XboardCustom global polish: purely additive, keeps the official Naive UI look.
-   Colors are never overridden, only motion / focus / scrollbar refinements. */
-:root {
-  --xc-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-
+   Colors, shadows, scrollbars and motion are never overridden (the official theme has none of the
+   former page fade-in / card hover shadow / button press-scale effects); only accessibility and
+   numeric-alignment refinements remain. */
 html {
-  scroll-behavior: smooth;
   -webkit-text-size-adjust: 100%;
-  text-rendering: optimizeLegibility;
 }
-
-body {
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-::selection {
-  background: color-mix(in srgb, var(--primary-color, #18a058) 28%, transparent);
-}
-
-/* slim, unobtrusive scrollbars */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(128, 128, 140, 0.45) transparent;
-}
-
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-thumb { background: rgba(128, 128, 140, 0.4); border-radius: 8px; }
-::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 140, 0.65); }
 
 /* keyboard focus is always visible. Text fields are excluded: they match :focus-visible on mouse
    click too, and Naive UI already draws its own focus ring around them. */
@@ -36,45 +13,10 @@ body {
   outline-offset: 2px;
 }
 
-/* subtle depth + motion on cards, buttons, tables */
-#app .n-card {
-  transition: box-shadow 0.25s var(--xc-ease), transform 0.25s var(--xc-ease), border-color 0.25s var(--xc-ease);
-}
-
-#app .n-card.n-card--bordered:hover {
-  box-shadow: 0 8px 28px -16px rgba(0, 0, 0, 0.28);
-}
-
-#app .n-button:not(.n-button--disabled):active {
-  transform: scale(0.985);
-}
-
-#app .n-data-table-tr .n-data-table-td {
-  transition: background-color 0.18s var(--xc-ease);
-}
-
-#app .n-menu-item-content {
-  transition: background-color 0.2s var(--xc-ease), color 0.2s var(--xc-ease);
-}
-
-#app .n-tag {
-  font-variant-numeric: tabular-nums;
-}
-
 #app .n-statistic-value__content,
 #app .n-data-table-td,
 #app .n-descriptions-table-content {
   font-variant-numeric: tabular-nums;
-}
-
-/* page content eases in after route changes */
-#app .n-layout-scroll-container > div {
-  animation: xc-page-in 0.3s var(--xc-ease) both;
-}
-
-@keyframes xc-page-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {

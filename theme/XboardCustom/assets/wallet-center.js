@@ -554,8 +554,16 @@
     return '<button type="button" class="' + cls + '" ' + extra + ">" + esc(label) + "</button>";
   }
 
-  function isFeatureDisabled(error) {
+  // The core "user" middleware answers an expired/invalid session with HTTP 403 (未登录或登陆已过期),
+  // the same status WalletCenter uses for a disabled feature, so tell them apart by message.
+  function isAuthError(error) {
     if (!error) return false;
+    if (error.status === 401) return true;
+    return error.status === 403 && /未登录|登[陆录]已过期|unauthenticated|not logged in/i.test(String(error.message || ""));
+  }
+
+  function isFeatureDisabled(error) {
+    if (!error || isAuthError(error)) return false;
     if (error.status === 403) return true;
     return /disabled|未启用|未开启/i.test(String(error.message || ""));
   }
@@ -912,7 +920,7 @@
     var pack = await fetchSection(section);
     if (rid !== state.rid) return;
     var probe = pack.status || pack.methods || pack.config || comm;
-    if (probe && !probe.ok && probe.error && probe.error.status === 401) {
+    if (probe && !probe.ok && isAuthError(probe.error)) {
       state.authed = false;
       state.loading = false;
       return render();

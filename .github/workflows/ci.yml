@@ -3,6 +3,10 @@ on:
   push:
   pull_request:
 
+# Tests only read the checkout; never hand the job a write-capable GITHUB_TOKEN.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest

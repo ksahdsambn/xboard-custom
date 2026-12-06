@@ -14,6 +14,13 @@ use Plugin\WalletCenter\Models\TopupOrder;
 
 class TopupService
 {
+    /**
+     * Internal bookkeeping that must not reach end users: request IP/UA, the gateway notify URL
+     * (contains the payment UUID), raw gateway errors and callback metadata, channel snapshots.
+     * Admin endpoints keep the full record.
+     */
+    private const USER_HIDDEN_FIELDS = ['extra', 'channel_snapshot'];
+
     public function __construct(
         protected WalletCenterConfigService $configService,
         protected WalletCenterPaymentChannelService $paymentChannelService,
@@ -114,7 +121,7 @@ class TopupService
         }
 
         return [
-            'order' => $order->fresh(),
+            'order' => $order->fresh()?->makeHidden(self::USER_HIDDEN_FIELDS),
             'payment_result' => $paymentResult,
             'amount_range' => $amountRange,
             'payment_channels' => $this->listAvailableChannels(),
@@ -126,7 +133,8 @@ class TopupService
         return TopupOrder::query()
             ->where('user_id', $user->id)
             ->where('trade_no', $tradeNo)
-            ->first();
+            ->first()
+            ?->makeHidden(self::USER_HIDDEN_FIELDS);
     }
 
     public function getHistoryForUser(User $user, int $limit = 20): Collection
@@ -149,7 +157,7 @@ class TopupService
         $total = (int) $query->count();
         $perPage = max(1, min(50, $perPage));
         $page = max(1, $page);
-        $records = $query->orderByDesc('id')->forPage($page, $perPage)->get();
+        $records = $query->orderByDesc('id')->forPage($page, $perPage)->get()->makeHidden(self::USER_HIDDEN_FIELDS);
 
         return [
             'records' => $records,

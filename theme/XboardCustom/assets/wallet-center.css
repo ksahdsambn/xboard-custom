@@ -361,34 +361,11 @@ html[dir="rtl"] .xc-wallet-panel,
     padding-inline: 14px;
   }
 }
-/* ---- modern layer: motion, glow, skeleton, reduced-motion ---- */
+/* ---- interaction layer: mirrors Naive UI (no glow, lift or entrance motion), skeleton, reduced-motion ---- */
 .xc-wallet-panel {
-  --xc-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
-  --xc-glow: color-mix(in srgb, var(--xc-accent, #2080f0) 28%, transparent);
+  --xc-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --xc-focus-ring: color-mix(in srgb, var(--xc-accent, #2080f0) 20%, transparent);
   position: relative;
-  transition: box-shadow 0.25s var(--xc-ease), border-color 0.25s var(--xc-ease);
-  animation: xc-rise 0.32s var(--xc-ease) both;
-}
-
-.xc-wallet-panel::before {
-  content: "";
-  position: absolute;
-  inset-inline: 0;
-  inset-block-start: 0;
-  height: 2px;
-  border-radius: inherit;
-  background: linear-gradient(90deg, transparent, var(--xc-accent, #2080f0), transparent);
-  opacity: 0.55;
-  pointer-events: none;
-}
-
-.xc-wallet-panel:hover {
-  border-color: color-mix(in srgb, var(--xc-accent, #2080f0) 35%, var(--xc-card-border, #efeff5));
-  box-shadow: 0 6px 24px -12px var(--xc-glow), var(--xc-card-shadow, 0 1px 2px rgba(0, 0, 0, 0.04));
-}
-
-.xc-wallet-head h2 {
-  letter-spacing: 0.01em;
 }
 
 .xc-wallet-tab,
@@ -397,42 +374,20 @@ html[dir="rtl"] .xc-wallet-panel,
 .xc-wallet-row,
 .xc-wallet-input,
 .xc-wallet-select {
-  transition: background-color 0.18s var(--xc-ease), border-color 0.18s var(--xc-ease), box-shadow 0.18s var(--xc-ease),
-    transform 0.12s var(--xc-ease), filter 0.18s var(--xc-ease);
+  transition: background-color 0.3s var(--xc-ease), border-color 0.3s var(--xc-ease), box-shadow 0.3s var(--xc-ease),
+    color 0.3s var(--xc-ease), filter 0.3s var(--xc-ease);
 }
 
-.xc-wallet-btn:not(:disabled):hover,
-.xc-wallet-tab:not(:disabled):hover {
-  box-shadow: 0 4px 14px -6px var(--xc-glow);
-}
-
-.xc-wallet-btn:not(:disabled):active,
-.xc-wallet-tab:not(:disabled):active {
-  transform: translateY(1px) scale(0.985);
-}
-
-.xc-wallet-tab.is-active {
-  box-shadow: 0 4px 14px -6px var(--xc-glow);
-}
-
+/* Naive UI input focus: primary border + soft 2px ring */
 .xc-wallet-input:focus,
 .xc-wallet-select:focus {
   border-color: var(--xc-accent, #2080f0);
-  box-shadow: 0 0 0 3px var(--xc-glow);
+  box-shadow: 0 0 0 2px var(--xc-focus-ring);
   outline: none;
 }
 
 .xc-wallet-pay:hover {
-  border-color: color-mix(in srgb, var(--xc-accent, #2080f0) 55%, var(--xc-line, #e0e0e6));
-  transform: translateY(-1px);
-}
-
-.xc-wallet-row:hover {
-  border-color: color-mix(in srgb, var(--xc-accent, #2080f0) 30%, var(--xc-line, #eef0f3));
-}
-
-.xc-wallet-body {
-  animation: xc-fade 0.28s var(--xc-ease) both;
+  border-color: var(--xc-accent, #2080f0);
 }
 
 .xc-wallet-meta,
@@ -441,15 +396,8 @@ html[dir="rtl"] .xc-wallet-panel,
   font-variant-numeric: tabular-nums;
 }
 
-.xc-wallet-tag {
-  border-radius: 999px;
-  padding-inline: 10px;
-  font-weight: 500;
-}
-
 .xc-wallet-toast {
-  backdrop-filter: blur(8px);
-  box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 6px 16px 0 rgba(0, 0, 0, 0.08), 0 3px 6px -4px rgba(0, 0, 0, 0.12);
   animation: xc-toast-in 0.26s var(--xc-ease) both;
 }
 
@@ -464,7 +412,7 @@ html[dir="rtl"] .xc-wallet-panel,
   height: 14px;
   border-radius: 6px;
   background: var(--xc-soft, #f3f3f5);
-  background: linear-gradient(90deg, var(--xc-soft, #f3f3f5) 25%, color-mix(in srgb, var(--xc-accent, #2080f0) 14%, var(--xc-soft, #f3f3f5)) 50%, var(--xc-soft, #f3f3f5) 75%);
+  background: linear-gradient(90deg, var(--xc-soft, #f3f3f5) 25%, color-mix(in srgb, var(--xc-soft, #f3f3f5) 82%, #8c8c96) 50%, var(--xc-soft, #f3f3f5) 75%);
   background-size: 200% 100%;
   animation: xc-shimmer 1.4s linear infinite;
 }
@@ -476,21 +424,6 @@ html[dir="rtl"] .xc-wallet-panel,
 html.dark .xc-wallet-panel,
 .n-config-provider[class*="dark"] .xc-wallet-panel {
   --xc-surface: #2c2c32;
-  --xc-glow: color-mix(in srgb, var(--xc-accent, #63e2b7) 35%, transparent);
-}
-
-html.dark .xc-wallet-panel:hover {
-  box-shadow: 0 8px 28px -12px var(--xc-glow);
-}
-
-@keyframes xc-rise {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: none; }
-}
-
-@keyframes xc-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 
 @keyframes xc-toast-in {
@@ -503,8 +436,6 @@ html.dark .xc-wallet-panel:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .xc-wallet-panel,
-  .xc-wallet-body,
   .xc-wallet-toast,
   .xc-wallet-skeleton i {
     animation: none;
